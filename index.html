@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>語音板象棋 - 特級大師 AI 版</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    <!-- Babel -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <style>
+        body {
+            font-family: 'Noto Sans TC', sans-serif;
+            background-color: #262626;
+            color: #f0f0f0;
+            overflow: hidden;
+        }
+        .board-container {
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        .focused-cell {
+            box-shadow: 0 0 0 4px #ffff00;
+            z-index: 50;
+            background-color: rgba(255, 255, 0, 0.3);
+            border-radius: 50%;
+        }
+        .wood-texture {
+            background-color: #eebb77;
+            background-image: url("data:image/svg+xml,%3Csvg width='100' height='100' viewBox='0 0 100 100' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.5' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100' height='100' filter='url(%23noise)' opacity='0.15'/%3E%3C/svg%3E");
+        }
+        .piece-shadow {
+            box-shadow: 2px 2px 4px rgba(0,0,0,0.4), inset -2px -2px 4px rgba(0,0,0,0.2), inset 2px 2px 4px rgba(255,255,255,0.3);
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        // --- Game Constants & Logic ---
+        const ROWS = 10;
+        const COLS = 9;
+        
+        // Piece Base Values
+        const PIECES = {
+            r: { name: '車', text: '車', color: 'red', value: 900 },
+            n: { name: '馬', text: '馬', color: 'red', value: 400 },
+            b: { name: '相', text: '相', color: 'red', value: 20 },
+            a: { name: '仕', text: '仕', color: 'red', value: 20 },
+            k: { name: '帥', text: '帥', color: 'red', value: 10000 },
+            c: { name: '炮', text: '炮', color: 'red', value: 450 },
+            p: { name: '兵', text: '兵', color: 'red', value: 10 },
+            
+            R: { name: '車', text: '車', color: 'black', value: 900 },
+            N: { name: '馬', text: '馬', color: 'black', value: 400 },
+            B: { name: '象', text: '象', color: 'black', value: 20 },
+            A: { name: '士', text: '士', color: 'black', value: 20 },
+            K: { name: '將', text: '將', color: 'black', value: 10000 },
+            C: { name: '砲', text: '砲', color: 'black', value: 450 },
+            P: { name: '卒', text: '卒', color: 'black', value: 10 }
+        };
+
+        // --- Piece-Square Tables (Position Weights) ---
+        // Positive values favor the piece being on that square.
+        // Tables are designed for Red (bottom), Black mirrors them.
+        
+        // Pawn Table (Red)
+        const PAWN_TABLE = [
+            [ 0,  3,  6,  9,  6,  9,  6,  3,  0], 
+            [18, 36, 54, 72, 54, 72, 54, 36, 18], 
+            [ 6, 12, 18, 24, 24, 18, 12,  6,  0], 
+            [10, 20, 30, 40, 40, 30, 20, 10,  0], 
+            [10, 20, 30, 40, 40, 30, 20, 10,  0], 
+            [ 0,  0,  0,  0,  0,  0,  0,  0,  0], 
+            [ 0,  0,  0,  0,  0,  0,  0,  0,  0], 
+            [ 0,  0,  0,  0,  0,  0,  0,  0,  0], 
+            [ 0,  0,  0,  0,  0,  0,  0,  0,  0], 
+            [ 0,  0,  0,  0,  0,  0,  0,  0,  0]  
+        ];
+
+        // Horse Table (Red)
+        const HORSE_TABLE = [
+            [2, 2, 2, 2, 2, 2, 2, 2, 2],
+            [2, 8, 15, 20, 20, 20, 15, 8, 2],
+            [4, 10, 28, 40, 40, 40, 28, 10, 4],
+            [2, 10, 22, 35, 35, 35, 22, 10, 2],
+            [2, 8, 16, 25, 25, 25, 16, 8, 2],
+            [2, 4, 8, 12, 12, 12, 8, 4, 2],
+            [2, 6, 10, 15, 15, 15, 10, 6, 2],
+            [0, 2, 4, 8, 8, 8, 4, 2, 0],
+            [0, -2, 2, 4, 4, 4, 2, -2, 0],
+            [0, -4, 0, 0, 0, 0, 0, -4, 0]
+        ];
+
+        // Chariot Table (Red)
+        const CHARIOT_TABLE = [
+            [6, 8, 7, 12, 12, 12, 7, 8, 6],
+            [6, 12, 9, 16, 30, 16, 9, 12, 6],
+            [4, 8, 12, 18, 20, 18, 12, 8, 4],
+            [6, 10, 13, 16, 20, 16, 13, 10, 6],
+            [8, 12, 16, 20, 24, 20, 16, 12, 8], 
+            [8, 12, 14, 20, 22, 20, 14, 12, 8],
+            [4, 8, 12, 14, 16, 14, 12, 8, 4],
+            [2, 6, 8, 10, 12, 10, 8, 6, 2],
+            [2, 4, 6, 10, 12, 10, 6, 4, 2],
+            [-2, 6, 4, 6, 10, 6, 4, 6, -2]
+        ];
+
+        const INITIAL_BOARD = [
+            ['R','N','B','A','K','A','B','N','R'], 
+            [' ',' ',' ',' ',' ',' ',' ',' ',' '], 
+            [' ','C',' ',' ',' ',' ',' ','C',' '], 
+            ['P',' ','P',' ','P',' ','P',' ','P'], 
+            [' ',' ',' ',' ',' ',' ',' ',' ',' '], 
+            [' ',' ',' ',' ',' ',' ',' ',' ',' '], 
+            ['p',' ','p',' ','p',' ','p',' ','p'], 
+            [' ','c',' ',' ',' ',' ',' ','c',' '], 
+            [' ',' ',' ',' ',' ',' ',' ',' ',' '], 
+            ['r','n','b','a','k','a','b','n','r'] 
+        ];
+
+        // --- Helper Functions ---
+        
+        const speak = (text) => {
+            window.speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'zh-TW';
+            utterance.rate = 2.0; 
+            window.speechSynthesis.speak(utterance);
+        };
+
+        const getCellName = (r, c) => `第 ${r + 1} 列，第 ${c + 1} 行`;
+
+        const getPieceName = (code) => {
+            if (!code || code === ' ') return '空';
+            const piece = PIECES[code];
+            const color = piece.color === 'red' ? '紅' : '黑';
+            return `${color}${piece.name}`;
+        };
+
+        const isRed = (code) => code >= 'a' && code <= 'z';
+        const isBlack = (code) => code >= 'A' && code <= 'Z';
+        const sameColor = (p1, p2) => {
+            if (p1 === ' ' || p2 === ' ') return false;
+            return (isRed(p1) && isRed(p2)) || (isBlack(p1) && isBlack(p2));
+        };
+
+        const isValidMove = (board, start, end, turn) => {
+            const [r1, c1] = start;
+            const [r2, c2] = end;
+            const piece = board[r1][c1];
+            const target = board[r2][c2];
+
+            if (piece === ' ') return false;
+            if (turn === 'red' && !isRed(piece)) return false;
+            if (turn === 'black' && !isBlack(piece)) return false;
+            if (sameColor(piece, target)) return false;
+
+            const dr = r2 - r1;
+            const dc = c2 - c1;
+            const absDr = Math.abs(dr);
+            const absDc = Math.abs(dc);
+            const type = piece.toLowerCase();
+            
+            switch (type) {
+                case 'k': 
+                    if (c2 < 3 || c2 > 5) return false;
+                    if (isRed(piece)) { if (r2 < 7) return false; } 
+                    else { if (r2 > 2) return false; }
+                    return (absDr + absDc === 1);
+                case 'a':
+                    if (c2 < 3 || c2 > 5) return false;
+                    if (isRed(piece)) { if (r2 < 7) return false; }
+                    else { if (r2 > 2) return false; }
+                    return (absDr === 1 && absDc === 1);
+                case 'b':
+                    if (isRed(piece)) { if (r2 < 5) return false; }
+                    else { if (r2 > 4) return false; }
+                    if (absDr === 2 && absDc === 2) {
+                        if (board[r1 + dr/2][c1 + dc/2] !== ' ') return false;
+                        return true;
+                    }
+                    return false;
+                case 'n':
+                    if (absDr === 2 && absDc === 1) {
+                        if (board[r1 + (dr/2 > 0 ? 1 : -1)][c1] !== ' ') return false;
+                        return true;
+                    }
+                    if (absDr === 1 && absDc === 2) {
+                        if (board[r1][c1 + (dc/2 > 0 ? 1 : -1)] !== ' ') return false;
+                        return true;
+                    }
+                    return false;
+                case 'r':
+                    if (r1 !== r2 && c1 !== c2) return false;
+                    if (r1 === r2) {
+                        const min = Math.min(c1, c2), max = Math.max(c1, c2);
+                        for (let c = min + 1; c < max; c++) if (board[r1][c] !== ' ') return false;
+                    } else {
+                        const min = Math.min(r1, r2), max = Math.max(r1, r2);
+                        for (let r = min + 1; r < max; r++) if (board[r][c1] !== ' ') return false;
+                    }
+                    return true;
+                case 'c':
+                    if (r1 !== r2 && c1 !== c2) return false;
+                    let obstacles = 0;
+                    if (r1 === r2) {
+                        const min = Math.min(c1, c2), max = Math.max(c1, c2);
+                        for (let c = min + 1; c < max; c++) if (board[r1][c] !== ' ') obstacles++;
+                    } else {
+                        const min = Math.min(r1, r2), max = Math.max(r1, r2);
+                        for (let r = min + 1; r < max; r++) if (board[r][c1] !== ' ') obstacles++;
+                    }
+                    if (target === ' ') return obstacles === 0;
+                    else return obstacles === 1;
+                case 'p':
+                    const forward = isRed(piece) ? -1 : 1;
+                    if (r2 === r1 + forward && c1 === c2) return true;
+                    if (isRed(piece) && r1 <= 4 && r1 === r2 && absDc === 1) return true;
+                    if (!isRed(piece) && r1 >= 5 && r1 === r2 && absDc === 1) return true;
+                    return false;
+            }
+            return false;
+        };
+
+        const getAllValidMoves = (board, turn) => {
+            const moves = [];
+            for(let r = 0; r < ROWS; r++) {
+                for(let c = 0; c < COLS; c++) {
+                    const piece = board[r][c];
+                    if ((turn === 'black' && isBlack(piece)) || (turn === 'red' && isRed(piece))) {
+                        for(let tr = 0; tr < ROWS; tr++) {
+                            for(let tc = 0; tc < COLS; tc++) {
+                                if(isValidMove(board, [r, c], [tr, tc], turn)) {
+                                    moves.push({ start: [r, c], end: [tr, tc] });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return moves;
+        };
+
+        // --- Grandmaster AI Engine (PST + Alpha-Beta) ---
+
+        const evaluateBoard = (board) => {
+            let score = 0;
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    const p = board[r][c];
+                    if (p === ' ') continue;
+                    
+                    let val = PIECES[p].value;
+                    const type = p.toLowerCase();
+                    
+                    // Apply Piece-Square Tables
+                    // Tables are defined for Red (bottom). For Black (top), we mirror the row index.
+                    let pstVal = 0;
+                    const rIndex = isRed(p) ? r : (9 - r); // Mirror for Black
+
+                    if (type === 'p') pstVal = PAWN_TABLE[rIndex][c];
+                    else if (type === 'n') pstVal = HORSE_TABLE[rIndex][c];
+                    else if (type === 'r') pstVal = CHARIOT_TABLE[rIndex][c];
+                    // Add generic centrality bonus for Cannons if no table
+                    else if (type === 'c' && c >= 3 && c <= 5) pstVal = 20;
+
+                    val += pstVal;
+
+                    if (isRed(p)) score += val;
+                    else score -= val;
+                }
+            }
+            return score; 
+        };
+
+        const simulateMove = (board, move) => {
+            const newBoard = board.map(row => [...row]);
+            newBoard[move.end[0]][move.end[1]] = newBoard[move.start[0]][move.start[1]];
+            newBoard[move.start[0]][move.start[1]] = ' ';
+            return newBoard;
+        };
+
+        const minimax = (board, depth, alpha, beta, isMaximizing) => {
+            if (depth === 0) return evaluateBoard(board);
+
+            const turn = isMaximizing ? 'red' : 'black';
+            let moves = getAllValidMoves(board, turn);
+
+            // Optimization: Capture Priority sorting
+            moves.sort((a, b) => {
+                const targetA = board[a.end[0]][a.end[1]];
+                const targetB = board[b.end[0]][b.end[1]];
+                const valA = targetA !== ' ' ? PIECES[targetA].value : 0;
+                const valB = targetB !== ' ' ? PIECES[targetB].value : 0;
+                return valB - valA;
+            });
+
+            if (moves.length === 0) return isMaximizing ? -20000 : 20000;
+
+            if (isMaximizing) { 
+                let maxEval = -Infinity;
+                for (let move of moves) {
+                    const newBoard = simulateMove(board, move);
+                    const evalScore = minimax(newBoard, depth - 1, alpha, beta, false);
+                    maxEval = Math.max(maxEval, evalScore);
+                    alpha = Math.max(alpha, evalScore);
+                    if (beta <= alpha) break; 
+                }
+                return maxEval;
+            } else { 
+                let minEval = Infinity;
+                for (let move of moves) {
+                    const newBoard = simulateMove(board, move);
+                    const evalScore = minimax(newBoard, depth - 1, alpha, beta, true);
+                    minEval = Math.min(minEval, evalScore);
+                    beta = Math.min(beta, evalScore);
+                    if (beta <= alpha) break; 
+                }
+                return minEval;
+            }
+        };
+
+        const getBestAIMove = (board) => {
+            const moves = getAllValidMoves(board, 'black');
+            if (moves.length === 0) return null;
+
+            moves.sort((a, b) => {
+                const targetA = board[a.end[0]][a.end[1]];
+                const targetB = board[b.end[0]][b.end[1]];
+                const valA = targetA !== ' ' ? PIECES[targetA].value : 0;
+                const valB = targetB !== ' ' ? PIECES[targetB].value : 0;
+                return valB - valA;
+            });
+
+            let bestMove = null;
+            let minEval = Infinity;
+            
+            const SEARCH_DEPTH = 4; 
+            const alpha = -Infinity;
+            const beta = Infinity;
+
+            for (let move of moves) {
+                const newBoard = simulateMove(board, move);
+                const evalScore = minimax(newBoard, SEARCH_DEPTH - 1, alpha, beta, true);
+                
+                if (evalScore < minEval) {
+                    minEval = evalScore;
+                    bestMove = move;
+                }
+                
+                if (evalScore === minEval && Math.random() > 0.8) {
+                    bestMove = move;
+                }
+            }
+            return bestMove;
+        };
+
+
+        // --- Visual Components ---
+
+        const GridLine = ({ r, c }) => {
+            const isTop = r === 0;
+            const isBottom = r === ROWS - 1;
+            const isLeft = c === 0;
+            const isRight = c === COLS - 1;
+            const isUpperBank = r === 4;
+            const isLowerBank = r === 5;
+            
+            let vLineClass = "absolute left-1/2 w-[2px] bg-black/70 -translate-x-1/2 pointer-events-none ";
+            if (isTop) vLineClass += "top-1/2 h-1/2 ";
+            else if (isBottom) vLineClass += "top-0 h-1/2 ";
+            else if (isUpperBank && !isLeft && !isRight) vLineClass += "top-0 h-1/2 ";
+            else if (isLowerBank && !isLeft && !isRight) vLineClass += "top-1/2 h-1/2 ";
+            else vLineClass += "top-0 h-full ";
+
+            return (
+                <>
+                    <div className="absolute top-1/2 left-0 w-full h-[2px] bg-black/70 -translate-y-1/2 pointer-events-none"></div>
+                    <div className={vLineClass}></div>
+                    {r === 0 && c === 3 && <div className="absolute top-1/2 left-1/2 w-[150%] h-[2px] bg-black/70 origin-left rotate-45 pointer-events-none"></div>}
+                    {r === 0 && c === 5 && <div className="absolute top-1/2 right-1/2 w-[150%] h-[2px] bg-black/70 origin-right -rotate-45 pointer-events-none"></div>}
+                    {r === 1 && c === 4 && (
+                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                            <div className="w-[145%] h-[2px] bg-black/70 rotate-45 absolute"></div>
+                            <div className="w-[145%] h-[2px] bg-black/70 -rotate-45 absolute"></div>
+                        </div>
+                    )}
+                    {r === 2 && c === 3 && <div className="absolute bottom-1/2 left-1/2 w-[150%] h-[2px] bg-black/70 origin-left -rotate-45 pointer-events-none"></div>}
+                    {r === 2 && c === 5 && <div className="absolute bottom-1/2 right-1/2 w-[150%] h-[2px] bg-black/70 origin-right rotate-45 pointer-events-none"></div>}
+                    {r === 7 && c === 3 && <div className="absolute top-1/2 left-1/2 w-[150%] h-[2px] bg-black/70 origin-left rotate-45 pointer-events-none"></div>}
+                    {r === 7 && c === 5 && <div className="absolute top-1/2 right-1/2 w-[150%] h-[2px] bg-black/70 origin-right -rotate-45 pointer-events-none"></div>}
+                    {r === 8 && c === 4 && (
+                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                            <div className="w-[145%] h-[2px] bg-black/70 rotate-45 absolute"></div>
+                            <div className="w-[145%] h-[2px] bg-black/70 -rotate-45 absolute"></div>
+                        </div>
+                    )}
+                    {r === 9 && c === 3 && <div className="absolute bottom-1/2 left-1/2 w-[150%] h-[2px] bg-black/70 origin-left -rotate-45 pointer-events-none"></div>}
+                    {r === 9 && c === 5 && <div className="absolute bottom-1/2 right-1/2 w-[150%] h-[2px] bg-black/70 origin-right rotate-45 pointer-events-none"></div>}
+                    
+                    {((r===2 && (c===1||c===7)) || (r===7 && (c===1||c===7)) || 
+                      (r===3 && c%2===0) || (r===6 && c%2===0)) && (
+                        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full h-full pointer-events-none"></div>
+                    )}
+                </>
+            );
+        };
+
+        const App = () => {
+            const [board, setBoard] = useState(INITIAL_BOARD);
+            const [cursor, setCursor] = useState([9, 4]); 
+            const [selected, setSelected] = useState(null); 
+            const [turn, setTurn] = useState('red');
+            const [lastMove, setLastMove] = useState(null); 
+            const [message, setMessage] = useState('特級大師 AI 模式。');
+            const [gameOver, setGameOver] = useState(false);
+            const [isThinking, setIsThinking] = useState(false);
+
+            useEffect(() => {
+                const initMsg = "特級模式啟動。電腦運算深度已最大化，請小心應對。";
+                setMessage(initMsg);
+                setTimeout(() => speak(initMsg), 500);
+            }, []);
+
+            useEffect(() => {
+                if (turn === 'black' && !gameOver) {
+                    setIsThinking(true);
+                    const timer = setTimeout(() => {
+                        const bestMove = getBestAIMove(board);
+                        
+                        if (bestMove) {
+                            executeMove(bestMove.start, bestMove.end, true); 
+                        } else {
+                            setGameOver(true);
+                            speak("電腦無棋可走，紅方獲勝");
+                        }
+                        setIsThinking(false);
+                    }, 200); 
+
+                    return () => clearTimeout(timer);
+                }
+            }, [turn, board, gameOver]);
+
+
+            const handleCursorMove = (dr, dc) => {
+                setCursor(prev => {
+                    const nr = Math.min(Math.max(prev[0] + dr, 0), ROWS - 1);
+                    const nc = Math.min(Math.max(prev[1] + dc, 0), COLS - 1);
+                    const pieceCode = board[nr][nc];
+                    const pieceName = getPieceName(pieceCode);
+                    speak(pieceCode !== ' ' ? pieceName : '空');
+                    return [nr, nc];
+                });
+            };
+
+            const handleAction = () => {
+                if (gameOver) return speak("遊戲結束");
+                if (isThinking) return speak("電腦正在進行深度運算，請稍候");
+                if (turn === 'black') return speak("現在是電腦的回合");
+
+                const [r, c] = cursor;
+                const piece = board[r][c];
+
+                if (!selected) {
+                    if (piece === ' ') return speak("空位");
+                    if (isBlack(piece)) {
+                        return speak("不能選對方的棋子");
+                    }
+                    setSelected([r, c]);
+                    speak(`選取 ${getPieceName(piece)}`);
+                } else {
+                    const [sr, sc] = selected;
+                    if (sr === r && sc === c) {
+                        setSelected(null);
+                        speak("取消");
+                        return;
+                    }
+                    if (sameColor(board[sr][sc], piece)) {
+                        setSelected([r, c]);
+                        speak(`改選 ${getPieceName(piece)}`);
+                        return;
+                    }
+                    if (isValidMove(board, selected, cursor, turn)) {
+                        executeMove(selected, cursor, false);
+                    } else {
+                        speak("不能走");
+                    }
+                }
+            };
+
+            const executeMove = (start, end, isAI = false) => {
+                const [sr, sc] = start;
+                const [er, ec] = end;
+                const movingPiece = board[sr][sc];
+                const targetPiece = board[er][ec];
+                const capturedText = targetPiece !== ' ' ? `吃掉${getPieceName(targetPiece)}` : '';
+
+                const newBoard = board.map(row => [...row]);
+                newBoard[er][ec] = movingPiece;
+                newBoard[sr][sc] = ' ';
+
+                setBoard(newBoard);
+                setLastMove({ start, end });
+                setSelected(null);
+                
+                if (isAI) {
+                    setCursor(end);
+                }
+                
+                const nextTurn = turn === 'red' ? 'black' : 'red';
+                setTurn(nextTurn);
+
+                // Game Over Logic
+                if (targetPiece.toLowerCase() === 'k') {
+                    setGameOver(true);
+                    const winner = turn === 'red' ? '紅方' : '黑方';
+                    speak(`遊戲結束。${getPieceName(movingPiece)}吃掉${getPieceName(targetPiece)}。${winner}獲勝。`);
+                    return;
+                }
+
+                // Coordinate reporting
+                const destName = `${er + 1}列${ec + 1}行`;
+                const moveText = `${getPieceName(movingPiece)}${capturedText}，落於${destName}`;
+
+                speak(moveText);
+                setMessage(isAI ? `電腦走: ${moveText}` : `您走: ${moveText}`);
+            };
+
+            const readCurrentCell = () => {
+                const [r, c] = cursor;
+                const piece = board[r][c];
+                speak(`${r + 1}列${c + 1}行，${piece === ' ' ? '空' : getPieceName(piece)}`);
+            };
+
+            useEffect(() => {
+                const handleKeyDown = (e) => {
+                    if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"].indexOf(e.code) > -1) e.preventDefault();
+                    switch (e.key) {
+                        case 'ArrowUp': handleCursorMove(-1, 0); break;
+                        case 'ArrowDown': handleCursorMove(1, 0); break;
+                        case 'ArrowLeft': handleCursorMove(0, -1); break;
+                        case 'ArrowRight': handleCursorMove(0, 1); break;
+                        case 'Enter': handleAction(); break;
+                        case ' ': readCurrentCell(); break;
+                        case 'Escape': setSelected(null); speak("取消"); break;
+                        default: break;
+                    }
+                };
+                window.addEventListener('keydown', handleKeyDown);
+                return () => window.removeEventListener('keydown', handleKeyDown);
+            }, [cursor, selected, board, turn, gameOver, isThinking]);
+
+            return (
+                <div className="flex flex-col items-center justify-center min-h-screen p-2 board-container bg-[#262626]">
+                    <h1 className="sr-only">語音板象棋 - 特級AI版</h1>
+                    
+                    <div className="mb-2 text-center w-full max-w-lg">
+                         <div className={`
+                            rounded p-2 font-bold text-lg min-h-[3rem] flex items-center justify-center shadow-lg border border-gray-600
+                            ${turn === 'red' ? 'bg-gray-800 text-red-400' : 'bg-gray-700 text-white'}
+                         `}>
+                             {isThinking ? "電腦正在深度運算..." : message}
+                         </div>
+                    </div>
+
+                    <div className="p-4 rounded-sm shadow-2xl bg-[#eebb77] border-[6px] border-[#8B4513] relative wood-texture">
+                        <div className="grid grid-rows-10 relative">
+                            <div className="absolute top-[40%] left-0 w-full h-[20%] flex items-center justify-between px-16 pointer-events-none opacity-60">
+                                <span className="text-3xl md:text-4xl font-serif text-[#5c3a21] writing-vertical" style={{ writingMode: 'vertical-rl' }}>楚河</span>
+                                <span className="text-3xl md:text-4xl font-serif text-[#5c3a21] writing-vertical" style={{ writingMode: 'vertical-rl' }}>漢界</span>
+                            </div>
+
+                            {board.map((row, rIndex) => (
+                                <div key={rIndex} className="flex">
+                                    {row.map((cell, cIndex) => {
+                                        const isCursor = cursor[0] === rIndex && cursor[1] === cIndex;
+                                        const isSelected = selected && selected[0] === rIndex && selected[1] === cIndex;
+                                        const isLastMove = (lastMove && lastMove.start[0] === rIndex && lastMove.start[1] === cIndex) || 
+                                                           (lastMove && lastMove.end[0] === rIndex && lastMove.end[1] === cIndex);
+                                        
+                                        const pieceObj = PIECES[cell];
+                                        const pieceColorClass = pieceObj ? (pieceObj.color === 'red' ? 'text-[#cc0000]' : 'text-[#111]') : '';
+                                        const pieceRingClass = pieceObj ? (pieceObj.color === 'red' ? 'border-[#cc0000]' : 'border-[#111]') : '';
+
+                                        return (
+                                            <div 
+                                                key={`${rIndex}-${cIndex}`}
+                                                className={`
+                                                    w-10 h-10 sm:w-12 sm:h-12 md:w-16 md:h-16 
+                                                    relative flex items-center justify-center
+                                                `}
+                                                role="gridcell"
+                                                onClick={() => {
+                                                    setCursor([rIndex, cIndex]);
+                                                    speak(cell !== ' ' ? getPieceName(cell) : '空');
+                                                }}
+                                                onDoubleClick={handleAction}
+                                            >
+                                                <GridLine r={rIndex} c={cIndex} />
+
+                                                {isCursor && (
+                                                    <div className="absolute w-[80%] h-[80%] rounded-full focused-cell"></div>
+                                                )}
+                                                {isSelected && (
+                                                    <div className="absolute w-[90%] h-[90%] bg-green-500/40 rounded-full animate-pulse z-20"></div>
+                                                )}
+                                                {isLastMove && !isSelected && (
+                                                    <div className="absolute w-[80%] h-[80%] bg-blue-500/30 rounded-full z-10"></div>
+                                                )}
+
+                                                {cell !== ' ' && (
+                                                    <div className={`
+                                                        w-[85%] h-[85%] rounded-full bg-[#eebb77] 
+                                                        flex items-center justify-center
+                                                        border-[3px] ${pieceRingClass}
+                                                        font-bold text-xl sm:text-2xl md:text-3xl
+                                                        ${pieceColorClass}
+                                                        piece-shadow z-30
+                                                        relative
+                                                    `}>
+                                                        <div className="absolute inset-0 rounded-full border border-white/30"></div>
+                                                        <span style={{ fontFamily: 'KaiTi, "楷体", serif', marginTop: '-2px' }}>
+                                                            {PIECES[cell].text}
+                                                        </span>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+
+                    <div className="mt-4 text-gray-400 text-xs text-center">
+                        按 <span className="text-yellow-400">空白鍵</span> 聽取位置 | 上方黑棋為電腦(特級大師)
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
